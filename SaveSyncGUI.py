@@ -3,6 +3,7 @@ import re
 import sys
 import shutil
 import ftplib
+import io
 import zipfile
 import subprocess
 from datetime import datetime
@@ -149,22 +150,17 @@ class SaveSyncApp:
                          font=("Segoe UI", 8, "italic"), foreground="#a6adc8")
         hint.pack(anchor=tk.W, padx=15, pady=(2, 6))
         
-        # Action Buttons Layout (Side by Side)
-        left_btn_frame = tk.Frame(left_panel, bg=self.card_color)
-        left_btn_frame.pack(fill=tk.X, padx=15, pady=(0, 10))
+        # Local patch button (full width)
+        local_btn_frame = tk.Frame(left_panel, bg=self.card_color)
+        local_btn_frame.pack(fill=tk.X, padx=15, pady=(0, 6))
         
-        self.sync_btn = tk.Button(left_btn_frame, text="📥 Patch Local Save ➔ PC", font=("Segoe UI", 10, "bold"),
-                                  bg=self.green, fg="#11111b", activebackground="#a6e3a1", bd=0, cursor="hand2",
-                                  command=self.run_switch_sync)
-        self.sync_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        self.local_btn = tk.Button(local_btn_frame, text="📥 Patch Local Save ➔ PC", font=("Segoe UI", 10, "bold"),
+                                   bg=self.green, fg="#11111b", activebackground="#a6e3a1", bd=0, cursor="hand2",
+                                   command=self.run_local_sync)
+        self.local_btn.pack(fill=tk.X)
         
-        self.export_btn = tk.Button(left_btn_frame, text="📤 PC ➔ Switch Sync", font=("Segoe UI", 10, "bold"),
-                                    bg=self.accent, fg="#11111b", activebackground="#b4befe", bd=0, cursor="hand2",
-                                    command=self.run_pc_to_switch_sync)
-        self.export_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
-        
-        # --- FTP settings (only needed to upload the PC -> Switch backup) ---
-        ftp_lbl = ttk.Label(left_panel, text="Switch FTP Upload Settings (PC ➔ Switch)", style="Header.TLabel")
+        # --- FTP settings (Switch -> PC pull + PC -> Switch upload) ---
+        ftp_lbl = ttk.Label(left_panel, text="Switch FTP Sync Settings", style="Header.TLabel")
         ftp_lbl.pack(anchor=tk.W, padx=15, pady=(0, 2))
         
         fields_frame = tk.Frame(left_panel, bg=self.card_color)
@@ -192,6 +188,19 @@ class SaveSyncApp:
         
         fields_frame.columnconfigure(1, weight=1)
         
+        # FTP action buttons (Side by Side)
+        ftp_btn_frame = tk.Frame(left_panel, bg=self.card_color)
+        ftp_btn_frame.pack(fill=tk.X, padx=15, pady=(6, 10))
+        
+        self.sync_btn = tk.Button(ftp_btn_frame, text="📥 Switch ➔ PC (FTP)", font=("Segoe UI", 9, "bold"),
+                                  bg=self.green, fg="#11111b", activebackground="#a6e3a1", bd=0, cursor="hand2",
+                                  command=self.run_switch_sync)
+        self.sync_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        
+        self.export_btn = tk.Button(ftp_btn_frame, text="📤 PC ➔ Switch", font=("Segoe UI", 9, "bold"),
+                                    bg=self.accent, fg="#11111b", activebackground="#b4befe", bd=0, cursor="hand2",
+                                    command=self.run_pc_to_switch_sync)
+        self.export_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         # Right Panel (PC Backups)
         right_panel = tk.Frame(main_frame, bg=self.card_color, bd=1, relief=tk.SOLID, highlightbackground="#313244")
         right_panel.place(relx=0.52, rely=0.0, relwidth=0.48, relheight=0.6)
@@ -358,6 +367,130 @@ class SaveSyncApp:
         self.log("Node.js dependencies installed.")
 
     def run_switch_sync(self):
+        """Original mode: download the latest JKSV backup from the Switch over FTP."""
+        self.save_config()
+        self.sync_btn.config(state=tk.DISABLED, text="Syncing...")
+        self.local_btn.config(state=tk.DISABLED)
+        self.log("Starting Switch -> PC FTP synchronization...")
+
+        # Clean up stale patched files to prevent stale deployment
+        if os.path.exists(CULT_SYNC_DIR):
+            for f in os.listdir(CULT_SYNC_DIR):
+                if f.endswith("_patched.bin"):
+                    try:
+                        os.remove(os.path.join(CULT_SYNC_DIR, f))
+                    except Exception:
+                        pass
+
+        try:
+            self.ensure_node_dependencies()
+
+            # 1. Connect to FTP
+            ip = self.config["switch_ip"]
+            port = self.config["ftp_port"]
+            self.log(f"Connecting to Switch FTP at {ip}:{port}...")
+            ftp = ftplib.FTP()
+            ftp.connect(ip, port, timeout=10)
+            ftp.login()
+
+            # 2. Locate backup
+            self.log("Searching JKSV backups folder...")
+            jksv_folder = self.config["jksv_folder"]
+            try:
+                ftp.cwd(jksv_folder)
+            except Exception:
+                self.log(f"JKSV folder '{jksv_folder}' not found! Trying common roots...")
+                found = False
+                for r in ["/JKSV", "/JKSV/Cult Of The Lamb", "/JKSV/Cult of the Lamb"]:
+                    try:
+                        ftp.cwd(r)
+                        jksv_folder = r
+                        found = True
+                        break
+                    except Exception:
+                        pass
+                if not found:
+                    raise Exception("Could not find Cult of the Lamb saves under /JKSV/ on SD card.")
+
+            files = ftp.nlst()
+            prefix = f"{self.config['profile_name']} - "
+            zips = [f for f in files if os.path.basename(f).startswith(prefix) and f.endswith(".zip")]
+
+            if not zips:
+                raise Exception(f"No zip archives found matching '{prefix}*.zip' in {jksv_folder}")
+
+            zips.sort()
+            latest_zip = zips[-1]
+            self.log(f"Found latest backup: {latest_zip}")
+
+            # 3. Download
+            self.log("Downloading backup archive...")
+            zip_buffer = io.BytesIO()
+            ftp.retrbinary(f"RETR {latest_zip}", zip_buffer.write)
+            ftp.quit()
+            self.log("Download completed successfully.")
+
+            # Save a local zip copy (also used as the PC -> Switch base)
+            os.makedirs(CULT_SYNC_DIR, exist_ok=True)
+            local_zip = os.path.join(CULT_SYNC_DIR, os.path.basename(latest_zip))
+            with open(local_zip, "wb") as f:
+                f.write(zip_buffer.getvalue())
+            self.log(f"Backup zip saved locally to: {local_zip}")
+
+            # 4. Extract
+            self.log("Extracting Switch save files...")
+            temp_dir = os.path.join(CULT_SYNC_DIR, "temp_extracted")
+            if os.path.exists(temp_dir):
+                shutil.rmtree(temp_dir)
+            os.makedirs(temp_dir, exist_ok=True)
+
+            zip_buffer.seek(0)
+            with zipfile.ZipFile(zip_buffer, "r") as zf:
+                zf.extractall(temp_dir)
+            self._flatten_extracted(temp_dir)
+            self.log("Save files extracted to temp directory.")
+
+            # 5. Run Patcher (Node.js)
+            self.log("Executing Node.js patcher script (patch_switch_binary.js)...")
+            patcher_script = os.path.join(CULT_SYNC_DIR, "patch_switch_binary.js")
+            if not os.path.exists(patcher_script):
+                raise Exception("patch_switch_binary.js not found in the app folder!")
+
+            result = subprocess.run(
+                [self._find_node(), "patch_switch_binary.js", "s2p"],
+                cwd=CULT_SYNC_DIR,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if result.returncode != 0:
+                raise Exception(f"Node.js patcher failed:\n{result.stderr.strip()}")
+
+            self.log("Save files successfully patched and re-compressed.")
+            self.log(result.stdout.strip())
+
+            # 6. Encrypt and Deploy
+            self.log("Encrypting files and deploying to active PC saves folder...")
+            self.encrypt_and_deploy_saves()
+            self.log("[Success] Saves synced and deployed natively!")
+            messagebox.showinfo(
+                "Sync Success",
+                "Saves successfully imported from Switch, patched, and deployed natively!\n"
+                "Make sure Steam Cloud is off before starting."
+            )
+
+            if os.path.exists(temp_dir):
+                shutil.rmtree(temp_dir)
+
+        except Exception as e:
+            self.log(f"Error during synchronization: {e}")
+            messagebox.showerror("Sync Error", f"Failed to sync saves:\n{e}")
+        finally:
+            self.sync_btn.config(state=tk.NORMAL, text="📥 Switch ➔ PC (FTP)")
+            self.local_btn.config(state=tk.NORMAL)
+            self.refresh_backups_list()
+
+    def run_local_sync(self):
         self.save_config()
         src = self.local_entry.get().strip()
 
@@ -380,7 +513,8 @@ class SaveSyncApp:
             ):
                 return
 
-        self.sync_btn.config(state=tk.DISABLED, text="Patching...")
+        self.local_btn.config(state=tk.DISABLED, text="Patching...")
+        self.sync_btn.config(state=tk.DISABLED)
         self.log(f"Using local Switch save: {src}")
 
         # Clean up stale patched files to prevent stale deployment
@@ -442,7 +576,8 @@ class SaveSyncApp:
             self.log(f"Error during patching: {e}")
             messagebox.showerror("Patch Error", f"Failed to patch the local save:\n{e}")
         finally:
-            self.sync_btn.config(state=tk.NORMAL, text="📥 Patch Local Save ➔ PC")
+            self.local_btn.config(state=tk.NORMAL, text="📥 Patch Local Save ➔ PC")
+            self.sync_btn.config(state=tk.NORMAL)
             self.refresh_backups_list()
             if os.path.exists(temp_dir):
                 shutil.rmtree(temp_dir, ignore_errors=True)
@@ -594,6 +729,7 @@ class SaveSyncApp:
         self.save_config()
         self.export_btn.config(state=tk.DISABLED, text="Exporting...")
         self.sync_btn.config(state=tk.DISABLED)
+        self.local_btn.config(state=tk.DISABLED)
         self.log("Starting PC to Switch Export workflow...")
         
         try:
@@ -682,8 +818,9 @@ class SaveSyncApp:
             messagebox.showerror("Export Error", f"Failed to export saves to Switch:\n{e}")
             
         finally:
-            self.export_btn.config(state=tk.NORMAL, text="📤 PC ➔ Switch Sync")
+            self.export_btn.config(state=tk.NORMAL, text="📤 PC ➔ Switch")
             self.sync_btn.config(state=tk.NORMAL)
+            self.local_btn.config(state=tk.NORMAL)
 
     def refresh_backups_list(self):
         self.backups_listbox.delete(0, tk.END)

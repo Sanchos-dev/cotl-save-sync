@@ -4,7 +4,7 @@ A utility with a graphical user interface (GUI) for patching Cult of the Lamb sa
 
 > **Compatibility note:** this utility has been tested and verified only with Cult of the Lamb **1.5.25** (PC build **1.5.25.1049**, Switch **1.5.24**). Other game versions may work, but they are not verified — a save-format change can break patching.
 
-The Switch -> PC direction works fully offline: you pick a local JKSV backup (`.zip`), an extracted JKSV folder, or a raw `slot_NMP` / `meta_NMP` file. No FTP connection to the console is required for importing.
+The Switch -> PC direction supports two modes: download the latest JKSV backup from the console over FTP (original mode), or patch a local save file that is already on your PC (offline mode). Both use the same patcher and deploy to the PC saves folder.
 
 ---
 
@@ -18,7 +18,7 @@ The Switch -> PC direction works fully offline: you pick a local JKSV backup (`.
 
 2. On Nintendo Switch (modded console):
    - JKSV save manager installed (used to create/restore backups).
-   - FTP server is only needed if you want the utility to upload the PC -> Switch backup directly. You can also copy the generated ZIP to the SD card manually.
+   - FTP server is needed for the **Switch -> PC (FTP)** mode and for automatically uploading the PC -> Switch backup. The local-file patch mode works without it.
 
 ---
 
@@ -41,6 +41,25 @@ This mode takes a Switch save that already exists on your PC, fixes version inco
    - Patch Twitch settings to be PC-compatible and expand the save array to the PC size of 1396 elements.
    - Encrypt the files to PC standard (AES-128-CBC) and deploy them to your Steam saves folder.
    - Keep a copy of the original Switch ZIP so PC -> Switch can reuse it as a template.
+7. Launch the game on PC and load the corresponding save slot.
+8. enjoy!
+
+---
+
+## Instructions: Syncing from Switch to PC over FTP (Switch -> PC Sync)
+
+This is the original mode: the utility downloads the latest JKSV backup from the console itself.
+
+1. Launch the game on Switch, open JKSV, select Cult of the Lamb, and create a backup (Create Backup).
+2. Start the FTP server on Switch and note the IP address and port.
+3. Run `SaveSync.exe` (or `python SaveSyncGUI.py`) on PC.
+4. Enter the Switch IP address, FTP port, JKSV profile name, and JKSV SD path in the **Switch FTP Sync Settings** section.
+5. Click **Switch -> PC (FTP)**.
+6. The utility will automatically:
+   - Download the latest backup via FTP.
+   - Decompress LZ4 blocks and decode MessagePack structures.
+   - Patch Twitch settings to be PC-compatible and expand the save array to the PC size of 1396 elements.
+   - Encrypt the files to PC standard (AES-128-CBC) and deploy them to your Steam saves folder.
 7. Launch the game on PC and load the corresponding save slot.
 8. enjoy!
 
