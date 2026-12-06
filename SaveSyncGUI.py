@@ -75,7 +75,8 @@ class SaveSyncApp:
         
         self.setup_ui()
         self.refresh_backups_list()
-        self.log("Utility started successfully. Ready to sync.")
+        self.log("Utility started successfully. Ready to patch local saves.")
+        self.log("Compatibility: tested/verified only with Cult of the Lamb 1.5.25 (PC 1.5.25.1049 / Switch 1.5.24).")
 
     def load_config(self):
         import json

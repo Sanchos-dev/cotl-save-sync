@@ -2,6 +2,8 @@
 
 A utility with a graphical user interface (GUI) for patching Cult of the Lamb save files between Nintendo Switch and PC (Steam).
 
+> **Compatibility note:** this utility has been tested and verified only with Cult of the Lamb **1.5.25** (PC build **1.5.25.1049**, Switch **1.5.24**). Other game versions may work, but they are not verified — a save-format change can break patching.
+
 The Switch -> PC direction works fully offline: you pick a local JKSV backup (`.zip`), an extracted JKSV folder, or a raw `slot_NMP` / `meta_NMP` file. No FTP connection to the console is required for importing.
 
 ---
