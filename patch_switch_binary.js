@@ -176,17 +176,39 @@ async function runSwitchToPc() {
 async function runPcToSwitch() {
     console.log("=== RUNNING PC -> SWITCH CONVERSION ===");
     
-    // Find the latest original Switch backup zip file in CULT_SYNC
+    // Find a local Switch backup zip to use as the base (must contain slot_NMP files)
     const files = fs.readdirSync(CULT_SYNC_DIR);
-    const zips = files.filter(f => f.startsWith("sanchos - ") && f.endsWith(".zip"));
-    if (zips.length === 0) {
-        throw new Error("No original Switch JKSV backup found in sync directory! We need it as a base to copy the .nx_save_meta.bin and other console metafiles.");
+    const explicitBase = process.argv[3] ? path.resolve(process.argv[3]) : null;
+
+    let baseZipPath;
+    if (explicitBase) {
+        if (!fs.existsSync(explicitBase)) {
+            throw new Error(`Base Switch backup not found: ${explicitBase}`);
+        }
+        baseZipPath = explicitBase;
+    } else {
+        const zips = files.filter(f =>
+            f.toLowerCase().endsWith(".zip") && !f.startsWith("sync_PC - ")
+        );
+        const candidates = zips
+            .map(f => path.join(CULT_SYNC_DIR, f))
+            .filter(zipPath => {
+                try {
+                    const entries = new AdmZip(zipPath).getEntries();
+                    return entries.some(e => /(^|\/)slot_\d+MP$/.test(e.entryName));
+                } catch (e) {
+                    return false;
+                }
+            });
+        if (candidates.length === 0) {
+            throw new Error("No local Switch JKSV backup (.zip with slot_NMP files) found in the app folder! Select/import a local Switch save first, or place the original JKSV zip next to this script.");
+        }
+        candidates.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+        baseZipPath = candidates[0];
     }
-    zips.sort();
-    const latestSwitchZip = zips[zips.length - 1];
+
+    const latestSwitchZip = path.basename(baseZipPath);
     console.log(`Using original Switch backup zip as base: ${latestSwitchZip}`);
-    
-    const baseZipPath = path.join(CULT_SYNC_DIR, latestSwitchZip);
     
     // Create copy of the base zip with the new sync name
     const timestamp = new Date().toISOString().replace(/T/, ' ').replace(/\..+/, '').replace(/:/g, '-').replace(' ', '_');
@@ -198,6 +220,13 @@ async function runPcToSwitch() {
     
     // Open the target zip
     const zip = new AdmZip(targetZipPath);
+
+    // Some JKSV backups keep the files inside a subfolder; preserve that prefix
+    const baseSlotEntry = zip.getEntries().find(e => /(^|\/)slot_\d+MP$/.test(e.entryName));
+    const zipPrefix = baseSlotEntry
+        ? baseSlotEntry.entryName.replace(/slot_\d+MP$/, '')
+        : '';
+    if (zipPrefix) console.log(`Using entry prefix inside ZIP: ${zipPrefix}`);
     
     const pcFiles = fs.existsSync(PC_SAVES_DIR) ? fs.readdirSync(PC_SAVES_DIR) : [];
     const slots = [];
@@ -262,11 +291,12 @@ async function runPcToSwitch() {
             }
             
             // Overwrite file inside the copy ZIP
+            const zipEntryName = zipPrefix + fileObj.switchName;
             try {
-                zip.deleteFile(fileObj.switchName);
+                zip.deleteFile(zipEntryName);
             } catch (err) {}
-            zip.addFile(fileObj.switchName, finalBytes);
-            console.log(`  Updated Switch-compatible binary in ZIP: ${fileObj.switchName} (${finalBytes.length} bytes)`);
+            zip.addFile(zipEntryName, finalBytes);
+            console.log(`  Updated Switch-compatible binary in ZIP: ${zipEntryName} (${finalBytes.length} bytes)`);
             filesProcessedCount++;
             
         } catch (e) {
@@ -280,10 +310,11 @@ async function runPcToSwitch() {
         console.log("Processing persistence...");
         try {
             const decryptedPersistence = decryptSave(pcPersistencePath);
+            const persistenceEntryName = zipPrefix + "persistence";
             try {
-                zip.deleteFile("persistence");
+                zip.deleteFile(persistenceEntryName);
             } catch (err) {}
-            zip.addFile("persistence", decryptedPersistence);
+            zip.addFile(persistenceEntryName, decryptedPersistence);
             console.log(`  Updated Switch-compatible persistence in ZIP (${decryptedPersistence.length} bytes)`);
             filesProcessedCount++;
         } catch (e) {

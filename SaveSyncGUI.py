@@ -1,8 +1,8 @@
 import os
+import re
 import sys
 import shutil
 import ftplib
-import io
 import zipfile
 import subprocess
 from datetime import datetime
@@ -95,6 +95,7 @@ class SaveSyncApp:
 
     def save_config(self):
         import json
+        self.config["local_save_path"] = self.local_entry.get().strip()
         self.config["switch_ip"] = self.ip_entry.get().strip()
         try:
             self.config["ftp_port"] = int(self.port_entry.get().strip())
@@ -115,45 +116,43 @@ class SaveSyncApp:
         main_frame = tk.Frame(self.root, bg=self.bg_color)
         main_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
         
-        # Left Panel (Switch Sync)
+        # Left Panel (Local Switch save import + FTP upload settings)
         left_panel = tk.Frame(main_frame, bg=self.card_color, bd=1, relief=tk.SOLID, highlightbackground="#313244")
         left_panel.place(relx=0.0, rely=0.0, relwidth=0.48, relheight=0.6)
         
-        # Left Panel Header
-        lbl = ttk.Label(left_panel, text="Switch FTP Sync Settings", style="Header.TLabel")
-        lbl.pack(anchor=tk.W, padx=15, pady=10)
+        # --- Local save import section ---
+        lbl = ttk.Label(left_panel, text="Switch Save Import (Local File)", style="Header.TLabel")
+        lbl.pack(anchor=tk.W, padx=15, pady=(10, 5))
         
-        # Form Fields
-        fields_frame = tk.Frame(left_panel, bg=self.card_color)
-        fields_frame.pack(fill=tk.BOTH, expand=True, padx=15)
+        local_frame = tk.Frame(left_panel, bg=self.card_color)
+        local_frame.pack(fill=tk.X, padx=15)
+        local_frame.columnconfigure(0, weight=1)
         
-        ttk.Label(fields_frame, text="Switch IP-Address:").grid(row=0, column=0, sticky=tk.W, pady=5)
-        self.ip_entry = ttk.Entry(fields_frame)
-        self.ip_entry.insert(0, self.config["switch_ip"])
-        self.ip_entry.grid(row=0, column=1, sticky=tk.EW, pady=5, padx=5)
+        self.local_entry = ttk.Entry(local_frame)
+        self.local_entry.insert(0, self.config.get("local_save_path", ""))
+        self.local_entry.grid(row=0, column=0, sticky=tk.EW)
         
-        ttk.Label(fields_frame, text="FTP Port:").grid(row=1, column=0, sticky=tk.W, pady=5)
-        self.port_entry = ttk.Entry(fields_frame)
-        self.port_entry.insert(0, str(self.config["ftp_port"]))
-        self.port_entry.grid(row=1, column=1, sticky=tk.EW, pady=5, padx=5)
+        browse_file_btn = tk.Button(local_frame, text="📄 File", font=("Segoe UI", 8, "bold"),
+                                    bg="#313244", fg=self.text_color, activebackground="#45475a",
+                                    activeforeground=self.text_color, bd=0, cursor="hand2",
+                                    command=self.browse_save_file)
+        browse_file_btn.grid(row=0, column=1, padx=(4, 0))
         
-        ttk.Label(fields_frame, text="JKSV Profile Name:").grid(row=2, column=0, sticky=tk.W, pady=5)
-        self.profile_entry = ttk.Entry(fields_frame)
-        self.profile_entry.insert(0, self.config["profile_name"])
-        self.profile_entry.grid(row=2, column=1, sticky=tk.EW, pady=5, padx=5)
+        browse_dir_btn = tk.Button(local_frame, text="📁 Folder", font=("Segoe UI", 8, "bold"),
+                                   bg="#313244", fg=self.text_color, activebackground="#45475a",
+                                   activeforeground=self.text_color, bd=0, cursor="hand2",
+                                   command=self.browse_save_folder)
+        browse_dir_btn.grid(row=0, column=2, padx=(4, 0))
         
-        ttk.Label(fields_frame, text="JKSV SD Path:").grid(row=3, column=0, sticky=tk.W, pady=5)
-        self.jksv_entry = ttk.Entry(fields_frame)
-        self.jksv_entry.insert(0, self.config["jksv_folder"])
-        self.jksv_entry.grid(row=3, column=1, sticky=tk.EW, pady=5, padx=5)
-        
-        fields_frame.columnconfigure(1, weight=1)
+        hint = ttk.Label(left_panel, text="JKSV .zip, extracted JKSV folder, or raw slot_NMP / meta_NMP file",
+                         font=("Segoe UI", 8, "italic"), foreground="#a6adc8")
+        hint.pack(anchor=tk.W, padx=15, pady=(2, 6))
         
         # Action Buttons Layout (Side by Side)
         left_btn_frame = tk.Frame(left_panel, bg=self.card_color)
-        left_btn_frame.pack(fill=tk.X, padx=15, pady=15)
+        left_btn_frame.pack(fill=tk.X, padx=15, pady=(0, 10))
         
-        self.sync_btn = tk.Button(left_btn_frame, text="📥 Switch ➔ PC Sync", font=("Segoe UI", 10, "bold"),
+        self.sync_btn = tk.Button(left_btn_frame, text="📥 Patch Local Save ➔ PC", font=("Segoe UI", 10, "bold"),
                                   bg=self.green, fg="#11111b", activebackground="#a6e3a1", bd=0, cursor="hand2",
                                   command=self.run_switch_sync)
         self.sync_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
@@ -162,6 +161,35 @@ class SaveSyncApp:
                                     bg=self.accent, fg="#11111b", activebackground="#b4befe", bd=0, cursor="hand2",
                                     command=self.run_pc_to_switch_sync)
         self.export_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
+        
+        # --- FTP settings (only needed to upload the PC -> Switch backup) ---
+        ftp_lbl = ttk.Label(left_panel, text="Switch FTP Upload Settings (PC ➔ Switch)", style="Header.TLabel")
+        ftp_lbl.pack(anchor=tk.W, padx=15, pady=(0, 2))
+        
+        fields_frame = tk.Frame(left_panel, bg=self.card_color)
+        fields_frame.pack(fill=tk.BOTH, expand=True, padx=15)
+        
+        ttk.Label(fields_frame, text="Switch IP-Address:").grid(row=0, column=0, sticky=tk.W, pady=2)
+        self.ip_entry = ttk.Entry(fields_frame)
+        self.ip_entry.insert(0, self.config["switch_ip"])
+        self.ip_entry.grid(row=0, column=1, sticky=tk.EW, pady=2, padx=5)
+        
+        ttk.Label(fields_frame, text="FTP Port:").grid(row=1, column=0, sticky=tk.W, pady=2)
+        self.port_entry = ttk.Entry(fields_frame)
+        self.port_entry.insert(0, str(self.config["ftp_port"]))
+        self.port_entry.grid(row=1, column=1, sticky=tk.EW, pady=2, padx=5)
+        
+        ttk.Label(fields_frame, text="JKSV Profile Name:").grid(row=2, column=0, sticky=tk.W, pady=2)
+        self.profile_entry = ttk.Entry(fields_frame)
+        self.profile_entry.insert(0, self.config["profile_name"])
+        self.profile_entry.grid(row=2, column=1, sticky=tk.EW, pady=2, padx=5)
+        
+        ttk.Label(fields_frame, text="JKSV SD Path:").grid(row=3, column=0, sticky=tk.W, pady=2)
+        self.jksv_entry = ttk.Entry(fields_frame)
+        self.jksv_entry.insert(0, self.config["jksv_folder"])
+        self.jksv_entry.grid(row=3, column=1, sticky=tk.EW, pady=2, padx=5)
+        
+        fields_frame.columnconfigure(1, weight=1)
         
         # Right Panel (PC Backups)
         right_panel = tk.Frame(main_frame, bg=self.card_color, bd=1, relief=tk.SOLID, highlightbackground="#313244")
@@ -221,12 +249,140 @@ class SaveSyncApp:
         self.log_area.see(tk.END)
         self.root.update_idletasks()
 
+    # ---------- Local Switch save import helpers ----------
+
+    def browse_save_file(self):
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(
+            title="Select Switch save / JKSV backup",
+            filetypes=[
+                ("JKSV backup", "*.zip"),
+                ("Switch save files", "slot_*MP meta_*MP persistence"),
+                ("All files", "*.*"),
+            ],
+        )
+        if path:
+            self.local_entry.delete(0, tk.END)
+            self.local_entry.insert(0, path)
+
+    def browse_save_folder(self):
+        from tkinter import filedialog
+        path = filedialog.askdirectory(title="Select extracted JKSV backup folder")
+        if path:
+            self.local_entry.delete(0, tk.END)
+            self.local_entry.insert(0, path)
+
+    @staticmethod
+    def _looks_like_save_dir(folder):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return False
+        return any(name == "persistence" or re.match(r"^(slot|meta)_\d+MP$", name) for name in names)
+
+    @classmethod
+    def _flatten_extracted(cls, folder):
+        """JKSV zips sometimes contain a single top-level folder; flatten it."""
+        if cls._looks_like_save_dir(folder):
+            return
+        entries = os.listdir(folder)
+        if len(entries) == 1 and os.path.isdir(os.path.join(folder, entries[0])):
+            inner = os.path.join(folder, entries[0])
+            for name in os.listdir(inner):
+                shutil.move(os.path.join(inner, name), os.path.join(folder, name))
+            os.rmdir(inner)
+
+    def prepare_switch_source(self, src, temp_dir):
+        """Copy/extract a local JKSV zip, folder or raw save file into temp_dir."""
+        if os.path.isdir(src):
+            for name in os.listdir(src):
+                s = os.path.join(src, name)
+                d = os.path.join(temp_dir, name)
+                if os.path.isdir(s):
+                    shutil.copytree(s, d)
+                else:
+                    shutil.copy2(s, d)
+        elif src.lower().endswith(".zip"):
+            with zipfile.ZipFile(src, "r") as zf:
+                zf.extractall(temp_dir)
+            self._flatten_extracted(temp_dir)
+        else:
+            name = os.path.basename(src)
+            if not (name == "persistence" or re.match(r"^(slot|meta)_\d+MP$", name)):
+                raise Exception(
+                    "Unsupported file. Select a JKSV .zip, an extracted folder, "
+                    "or a raw slot_NMP / meta_NMP / persistence file."
+                )
+            shutil.copy2(src, os.path.join(temp_dir, name))
+
+        names = os.listdir(temp_dir)
+        if not any(re.match(r"^slot_\d+MP$", n) for n in names):
+            raise Exception(
+                "No slot_NMP files found in the selected save. "
+                "Is this really a Cult of the Lamb JKSV backup?"
+            )
+        if not any(re.match(r"^meta_\d+MP$", n) for n in names):
+            self.log("[Warning] No meta_NMP files found; the game may not see this save.")
+
+    @staticmethod
+    def _find_node():
+        node = shutil.which("node")
+        if not node:
+            raise Exception(
+                "Node.js was not found in PATH. Install it from https://nodejs.org/ "
+                "and restart the app."
+            )
+        return node
+
+    def ensure_node_dependencies(self):
+        marker = os.path.join(CULT_SYNC_DIR, "node_modules", "@msgpack", "msgpack")
+        if os.path.isdir(marker):
+            return
+        npm = shutil.which("npm") or shutil.which("npm.cmd")
+        if not npm:
+            raise Exception(
+                "npm was not found in PATH. Install Node.js and run "
+                "'npm install' in the app folder."
+            )
+        self.log("Installing Node.js dependencies (npm install)...")
+        result = subprocess.run(
+            [npm, "install", "--omit=dev"],
+            cwd=CULT_SYNC_DIR,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise Exception(f"npm install failed:\n{result.stderr.strip()}")
+        self.log("Node.js dependencies installed.")
+
     def run_switch_sync(self):
         self.save_config()
-        self.sync_btn.config(state=tk.DISABLED, text="Syncing...")
-        self.log("Starting Switch Synchronization workflow...")
-        
-        # Clean up any existing patched files to prevent stale deployment
+        src = self.local_entry.get().strip()
+
+        if not src or not os.path.exists(src):
+            messagebox.showwarning(
+                "No Save Selected",
+                "Select a local Switch save first:\n\n"
+                "- a JKSV .zip backup,\n"
+                "- an extracted JKSV folder, or\n"
+                "- a raw slot_NMP / meta_NMP file."
+            )
+            return
+
+        if os.path.isfile(src) and not src.lower().endswith(".zip"):
+            if not messagebox.askyesno(
+                "Single save file",
+                "You selected a single raw save file.\n\n"
+                "Only this file will be deployed and the rest of the current "
+                "PC saves will be replaced.\n\nContinue?"
+            ):
+                return
+
+        self.sync_btn.config(state=tk.DISABLED, text="Patching...")
+        self.log(f"Using local Switch save: {src}")
+
+        # Clean up stale patched files to prevent stale deployment
         if os.path.exists(CULT_SYNC_DIR):
             for f in os.listdir(CULT_SYNC_DIR):
                 if f.endswith("_patched.bin"):
@@ -234,102 +390,61 @@ class SaveSyncApp:
                         os.remove(os.path.join(CULT_SYNC_DIR, f))
                     except Exception:
                         pass
-        
+
+        temp_dir = os.path.join(CULT_SYNC_DIR, "temp_extracted")
         try:
-            # 1. Connect to FTP
-            ip = self.config["switch_ip"]
-            port = self.config["ftp_port"]
-            self.log(f"Connecting to Switch FTP at {ip}:{port}...")
-            ftp = ftplib.FTP()
-            ftp.connect(ip, port, timeout=10)
-            ftp.login()
-            
-            # 2. Locate backup
-            self.log("Searching JKSV backups folder...")
-            jksv_folder = self.config["jksv_folder"]
-            try:
-                ftp.cwd(jksv_folder)
-            except Exception:
-                self.log(f"JKSV folder '{jksv_folder}' not found! Trying common roots...")
-                found = False
-                for r in ["/JKSV", "/JKSV/Cult Of The Lamb", "/JKSV/Cult of the Lamb"]:
-                    try:
-                        ftp.cwd(r)
-                        jksv_folder = r
-                        found = True
-                        break
-                    except Exception:
-                        pass
-                if not found:
-                    raise Exception("Could not find Cult of the Lamb saves under /JKSV/ on SD card.")
-            
-            files = ftp.nlst()
-            prefix = f"{self.config['profile_name']} - "
-            zips = [f for f in files if os.path.basename(f).startswith(prefix) and f.endswith(".zip")]
-            
-            if not zips:
-                raise Exception(f"No zip archives found matching '{prefix}*.zip' in {jksv_folder}")
-            
-            zips.sort()
-            latest_zip = zips[-1]
-            self.log(f"Found latest backup: {latest_zip}")
-            
-            # 3. Download
-            self.log("Downloading backup archive...")
-            zip_buffer = io.BytesIO()
-            ftp.retrbinary(f"RETR {latest_zip}", zip_buffer.write)
-            ftp.quit()
-            self.log("Download completed successfully.")
-            
-            # Save a local zip copy for security
-            os.makedirs(CULT_SYNC_DIR, exist_ok=True)
-            local_zip = os.path.join(CULT_SYNC_DIR, os.path.basename(latest_zip))
-            with open(local_zip, "wb") as f:
-                f.write(zip_buffer.getvalue())
-            self.log(f"Backup zip saved locally to: {local_zip}")
-            
-            # 4. Extract
-            self.log("Extracting Switch save files...")
-            temp_dir = os.path.join(CULT_SYNC_DIR, "temp_extracted")
+            self.ensure_node_dependencies()
+
+            # 1. Put the local save where the Node patcher expects it
             if os.path.exists(temp_dir):
                 shutil.rmtree(temp_dir)
             os.makedirs(temp_dir, exist_ok=True)
-            
-            zip_buffer.seek(0)
-            with zipfile.ZipFile(zip_buffer, 'r') as zf:
-                zf.extractall(temp_dir)
-            self.log("Save files extracted to temp directory.")
-            
-            # 5. Run Patcher (Node.js)
-            self.log("Executing Node.js patcher script (patch_switch_binary.js)...")
+            self.log("Loading local save files...")
+            self.prepare_switch_source(src, temp_dir)
+            self.log(f"Loaded files: {', '.join(sorted(os.listdir(temp_dir)))}")
+
+            # Keep the original zip so PC -> Switch can reuse it as a base
+            if os.path.isfile(src) and src.lower().endswith(".zip"):
+                os.makedirs(CULT_SYNC_DIR, exist_ok=True)
+                kept_zip = os.path.join(CULT_SYNC_DIR, os.path.basename(src))
+                if os.path.abspath(src) != os.path.abspath(kept_zip):
+                    shutil.copy2(src, kept_zip)
+                self.log(f"Original Switch backup kept at: {kept_zip}")
+
+            # 2. Patch the local files (no FTP / no console needed)
+            self.log("Executing Node.js patcher (s2p)...")
             patcher_script = os.path.join(CULT_SYNC_DIR, "patch_switch_binary.js")
             if not os.path.exists(patcher_script):
-                raise Exception("patch_switch_binary.js not found in sync folder!")
-                
-            result = subprocess.run(["node", "patch_switch_binary.js", "s2p"], cwd=CULT_SYNC_DIR, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                raise Exception("patch_switch_binary.js not found in the app folder!")
+
+            result = subprocess.run(
+                [self._find_node(), "patch_switch_binary.js", "s2p"],
+                cwd=CULT_SYNC_DIR,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
             if result.returncode != 0:
-                raise Exception(f"Node.js patcher failed: {result.stderr}")
-                
-            self.log("Save files successfully patched and re-compressed.")
+                raise Exception(f"Node.js patcher failed:\n{result.stderr.strip()}")
             self.log(result.stdout.strip())
-            
-            # 6. Encrypt and Deploy
-            self.log("Encrypting files and deploying to active PC saves folder...")
+
+            # 3. Encrypt and deploy to the PC saves folder
+            self.log("Encrypting and deploying to the PC saves folder...")
             self.encrypt_and_deploy_saves()
-            self.log("[Success] Saves synced and deployed natively!")
-            messagebox.showinfo("Sync Success", "Saves successfully imported from Switch, patched, and deployed natively!\nMake sure Steam Cloud is off before starting.")
-            
-            # Clean up temp
-            if os.path.exists(temp_dir):
-                shutil.rmtree(temp_dir)
-                
+            self.log("[Success] Local Switch save patched and deployed to PC.")
+            messagebox.showinfo(
+                "Patch Success",
+                "Local Switch save was patched and deployed to the PC saves folder.\n\n"
+                "Close the game and make sure Steam Cloud is OFF before launching."
+            )
         except Exception as e:
-            self.log(f"Error during synchronization: {e}")
-            messagebox.showerror("Sync Error", f"Failed to sync saves:\n{e}")
-            
+            self.log(f"Error during patching: {e}")
+            messagebox.showerror("Patch Error", f"Failed to patch the local save:\n{e}")
         finally:
-            self.sync_btn.config(state=tk.NORMAL, text="📥 Switch ➔ PC Sync")
+            self.sync_btn.config(state=tk.NORMAL, text="📥 Patch Local Save ➔ PC")
             self.refresh_backups_list()
+            if os.path.exists(temp_dir):
+                shutil.rmtree(temp_dir, ignore_errors=True)
 
     def encrypt_file_payload(self, raw_data):
         # Strip MP platform header if present
@@ -481,10 +596,17 @@ class SaveSyncApp:
         self.log("Starting PC to Switch Export workflow...")
         
         try:
+            self.ensure_node_dependencies()
+
             # 1. Run Node.js patcher in PC to Switch mode (p2s)
             self.log("Executing Node.js patcher in PC to Switch mode...")
+            patcher_cmd = [self._find_node(), "patch_switch_binary.js", "p2s"]
+            base_candidate = self.local_entry.get().strip()
+            if base_candidate.lower().endswith(".zip") and os.path.isfile(base_candidate):
+                patcher_cmd.append(base_candidate)
+                self.log(f"Using selected ZIP as base: {base_candidate}")
             result = subprocess.run(
-                ["node", "patch_switch_binary.js", "p2s"],
+                patcher_cmd,
                 cwd=CULT_SYNC_DIR,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -507,42 +629,52 @@ class SaveSyncApp:
             if not zip_path or not os.path.exists(zip_path):
                 raise Exception("Could not find generated Switch backup ZIP path in patcher output.")
                 
-            # 2. Connect to FTP
-            ip = self.config["switch_ip"]
-            port = self.config["ftp_port"]
-            self.log(f"Connecting to Switch FTP at {ip}:{port}...")
-            ftp = ftplib.FTP()
-            ftp.connect(ip, port, timeout=10)
-            ftp.login()
-            
-            # 3. Locate / create JKSV directory
-            self.log("Searching JKSV backups folder on SD card...")
-            jksv_folder = self.config["jksv_folder"]
+            # 2. Connect to FTP (optional - the ZIP already exists on disk)
             try:
-                ftp.cwd(jksv_folder)
-            except Exception:
-                self.log(f"JKSV folder '{jksv_folder}' not found! Trying common roots...")
-                found = False
-                for r in ["/JKSV/Cult of the Lamb", "/JKSV/Cult Of The Lamb", "/JKSV"]:
-                    try:
-                        ftp.cwd(r)
-                        jksv_folder = r
-                        found = True
-                        break
-                    except Exception:
-                        pass
-                if not found:
-                    raise Exception("Could not find JKSV folder on SD card. Please make a JKSV backup first.")
-            
-            # 4. Upload zip file
-            zip_name = os.path.basename(zip_path)
-            self.log(f"Uploading {zip_name} to Switch FTP...")
-            with open(zip_path, "rb") as f:
-                ftp.storbinary(f"STOR {zip_name}", f)
-            ftp.quit()
-            
-            self.log(f"[Success] Save backup uploaded to Switch: {zip_name}")
-            messagebox.showinfo("Export Success", f"Saves successfully exported and uploaded to Switch!\n\nArchive name: {zip_name}\n\nNow, open JKSV on your Switch and RESTORE this backup to import it into your game.")
+                ip = self.config["switch_ip"]
+                port = self.config["ftp_port"]
+                self.log(f"Connecting to Switch FTP at {ip}:{port}...")
+                ftp = ftplib.FTP()
+                ftp.connect(ip, port, timeout=10)
+                ftp.login()
+
+                # 3. Locate / create JKSV directory
+                self.log("Searching JKSV backups folder on SD card...")
+                jksv_folder = self.config["jksv_folder"]
+                try:
+                    ftp.cwd(jksv_folder)
+                except Exception:
+                    self.log(f"JKSV folder '{jksv_folder}' not found! Trying common roots...")
+                    found = False
+                    for r in ["/JKSV/Cult of the Lamb", "/JKSV/Cult Of The Lamb", "/JKSV"]:
+                        try:
+                            ftp.cwd(r)
+                            jksv_folder = r
+                            found = True
+                            break
+                        except Exception:
+                            pass
+                    if not found:
+                        raise Exception("Could not find JKSV folder on SD card. Please make a JKSV backup first.")
+
+                # 4. Upload zip file
+                zip_name = os.path.basename(zip_path)
+                self.log(f"Uploading {zip_name} to Switch FTP...")
+                with open(zip_path, "rb") as f:
+                    ftp.storbinary(f"STOR {zip_name}", f)
+                ftp.quit()
+
+                self.log(f"[Success] Save backup uploaded to Switch: {zip_name}")
+                messagebox.showinfo("Export Success", f"Saves successfully exported and uploaded to Switch!\n\nArchive name: {zip_name}\n\nNow, open JKSV on your Switch and RESTORE this backup to import it into your game.")
+            except Exception as ftp_error:
+                self.log(f"[Warning] FTP upload failed/skipped: {ftp_error}")
+                messagebox.showwarning(
+                    "Backup Created (FTP skipped)",
+                    "Switch backup ZIP was created successfully, but it could not be uploaded:\n\n"
+                    f"{zip_path}\n\n"
+                    "Copy this ZIP manually to /JKSV/Cult of the Lamb/ on the SD card, "
+                    "then restore it with JKSV on the Switch."
+                )
             
         except Exception as e:
             self.log(f"Error during export: {e}")
