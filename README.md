@@ -109,4 +109,11 @@ The utility stores its settings in `config.json` next to `SaveSyncGUI.py` / `Sav
 All paths can use `/` or Windows `\` separators. Relative paths are resolved from the folder containing the utility.
 
 ---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
 Made by Sanchos from https://sanchos.su
