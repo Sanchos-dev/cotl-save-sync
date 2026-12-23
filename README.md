@@ -1,8 +1,8 @@
 # Cult of the Lamb Save Sync & Backup Utility
 
-A utility with a graphical user interface (GUI) for patching Cult of the Lamb save files between Nintendo Switch and PC (Steam).
+A utility with a GUI for patching Cult of the Lamb save files between Nintendo Switch and PC (Steam).
 
-> **Compatibility note:** this utility has been tested and verified only with Cult of the Lamb **1.5.25** (PC build **1.5.25.1049**, Switch **1.5.24**). Other game versions may work, but they are not verified — a save-format change can break patching.
+> **Compatibility :** this utility has been tested and verified with Cult of the Lamb **PC 1.5.26.1060** and **Switch 1.5.27, 1.5.28 and 1.5.29**. Other game versions may work, but they are not verified - a save-format change can break patching.
 
 The Switch -> PC direction supports two modes: download the latest JKSV backup from the console over FTP (original mode), or patch a local save file that is already on your PC (offline mode). Both use the same patcher and deploy to the PC saves folder.
 
@@ -28,7 +28,7 @@ This mode takes a Switch save that already exists on your PC, fixes version inco
 
 1. Launch the game on Switch, open JKSV, select Cult of the Lamb, and create a backup (Create Backup).
 2. Copy the backup to your PC, either:
-   - from the SD card (`/JKSV/Cult of the Lamb/<profile> - <date>.zip`), or
+   - from the SD card (`/JKSV/Cult of the Lamb/<any name>.zip` — archive names do not matter), or
    - via FTP manually.
 3. Run `SaveSync.exe` (or `python SaveSyncGUI.py`) on PC.
 4. In the **Switch Save Import (Local File)** section, click **File** and select the JKSV `.zip`. You can also:
@@ -38,7 +38,7 @@ This mode takes a Switch save that already exists on your PC, fixes version inco
 6. The utility will automatically:
    - Read the selected local save (no FTP pull).
    - Decompress LZ4 blocks and decode MessagePack structures.
-   - Patch Twitch settings to be PC-compatible and expand the save array to the PC size of 1396 elements.
+   - Patch Twitch settings to be PC-compatible, expand the save array to the PC size of 1397 elements, and convert persistence to PC `persistence.json`.
    - Encrypt the files to PC standard (AES-128-CBC) and deploy them to your Steam saves folder.
    - Keep a copy of the original Switch ZIP so PC -> Switch can reuse it as a template.
 7. Launch the game on PC and load the corresponding save slot.
@@ -53,12 +53,12 @@ This is the original mode: the utility downloads the latest JKSV backup from the
 1. Launch the game on Switch, open JKSV, select Cult of the Lamb, and create a backup (Create Backup).
 2. Start the FTP server on Switch and note the IP address and port.
 3. Run `SaveSync.exe` (or `python SaveSyncGUI.py`) on PC.
-4. Enter the Switch IP address, FTP port, JKSV profile name, and JKSV SD path in the **Switch FTP Sync Settings** section.
+4. Enter the Switch IP address, FTP port, and JKSV SD path in the **Switch FTP Sync Settings** section. The utility picks the newest `.zip` containing save files, regardless of its name. The Profile / Username field is used as the prefix for newly generated PC -> Switch backup archives.
 5. Click **Switch -> PC (FTP)**.
 6. The utility will automatically:
    - Download the latest backup via FTP.
    - Decompress LZ4 blocks and decode MessagePack structures.
-   - Patch Twitch settings to be PC-compatible and expand the save array to the PC size of 1396 elements.
+   - Patch Twitch settings to be PC-compatible, expand the save array to the PC size of 1397 elements, and convert persistence to PC `persistence.json`.
    - Encrypt the files to PC standard (AES-128-CBC) and deploy them to your Steam saves folder.
 7. Launch the game on PC and load the corresponding save slot.
 8. enjoy!
@@ -75,48 +75,38 @@ This mode takes your current PC saves, adapts them for Switch, and builds a JKSV
 4. The utility will automatically:
    - Read your active PC saves.
    - Decrypt and decompress them.
-   - Adapt structures for Switch (reset TwitchSettings to null and decrease the array size to 1395 elements).
-   - Compress the slots and metadata back into LZ4 blocks with the Switch "MP" header.
-   - Write them into a copy of the original JKSV archive named `sync_PC - [date].zip`.
+   - Adapt structures for Switch (reset TwitchSettings to null, match the slot length expected by the selected Switch backup: 1395 for 1.5.27 and older slots, 1397 for 1.5.28/1.5.29, and convert `persistence.json` back to Switch `persistence`).
+   - Compress the slots and metadata back into the Switch "MP" format, matching the metadata compression and version of the base backup (e.g. 1.5.29).
+   - Write them into a copy of the original JKSV archive named `<Profile / Username> - [date].zip` (for example `sanchos - 2026-12-23_16-35-14.zip`).
    - Upload this ZIP archive back to the Switch under the JKSV backups folder (if FTP is reachable).
-5. On Switch, open JKSV, select Cult of the Lamb, find the backup named `sync_PC - [date]` in the list, and press Restore.
+5. On Switch, open JKSV, select Cult of the Lamb, find the backup named `<Profile / Username> - [date]` in the list, and press Restore.
 6. Launch the game on Switch to load the imported progress.
 7. enjoy!
 
 ---
 
-## Building for Windows 11
+## Configuration (`config.json`)
 
-### Option A: Prebuilt release (GitHub Actions)
+The utility stores its settings in `config.json` next to `SaveSyncGUI.py` / `SaveSync.exe` (created automatically after the first save). You can edit it manually while the app is closed:
 
-Every push to `main` (and every manual run) builds a Windows package as a workflow artifact. Pushing a `v*` tag also publishes a GitHub Release.
-
-1. Open the **Actions** tab of the repository.
-2. Select **Build and Release** -> **Run workflow** (or wait for the build on push).
-3. Download the `windows-release` artifact and extract `SaveSync_Windows_Release.zip`.
-
-### Option B: Build locally on Windows 11
-
-Requirements: Python 3.10+ from python.org (with "Add python.exe to PATH") and Node.js 18+.
-
-1. Clone/download the repository and open PowerShell in its folder.
-2. Run the build script:
-   ```powershell
-   .\build_windows.ps1
-   ```
-3. The ready-to-use folder is `SaveSync_Windows_Release\` with `SaveSync.exe`, `patch_switch_binary.js`, and `node_modules`. Launch `SaveSync.exe`.
-
-Manual equivalent:
-
-```powershell
-python -m pip install --upgrade pip
-python -m pip install pycryptodome pyinstaller
-npm install --omit=dev
-python -m PyInstaller --onefile --windowed --name=SaveSync SaveSyncGUI.py
+```json
+{
+    "switch_ip": "192.168.1.XXX",
+    "ftp_port": 5000,
+    "profile_name": "user",
+    "jksv_folder": "/JKSV/Cult of the Lamb",
+    "pc_save_dir": "",
+    "local_save_path": ""
+}
 ```
 
-Keep `SaveSync.exe`, `patch_switch_binary.js`, `package.json`, and `node_modules` in the same folder.
+- `profile_name` — Switch profile / username. Used as the prefix of PC -> Switch archives and shown in the GUI as **Profile / Username**.
+- `jksv_folder` — JKSV saves folder on the Switch FTP server. If it is not found, the utility also searches common paths under `/JKSV` case-insensitively.
+- `pc_save_dir` — custom PC saves folder. Leave empty (`""`) to auto-detect the Steam/Proton saves folder.
+- `local_save_path` — last selected local Switch save (`.zip`, extracted folder, or raw file); can also be edited in the GUI.
+- `switch_ip` / `ftp_port` — Switch FTP server address and port.
+
+All paths can use `/` or Windows `\` separators. Relative paths are resolved from the folder containing the utility.
 
 ---
-
 Made by Sanchos from https://sanchos.su

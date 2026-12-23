@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const msgpack = require('@msgpack/msgpack');
 const lz4 = require('@addmaple/lz4/inline');
 const crypto = require('crypto');
@@ -8,11 +9,17 @@ const AdmZip = require('adm-zip');
 // Portable Paths based on script directory
 const CULT_SYNC_DIR = __dirname;
 const TEMP_DIR = path.join(CULT_SYNC_DIR, "temp_extracted");
-const PC_VERSION = "1.5.25.1049";
-const SWITCH_VERSION = "1.5.24";
+
+// Cult of the Lamb PC 1.5.26.1060 / Switch 1.5.27-1.5.29
+const PC_VERSION = "1.5.26.1060";
+const SWITCH_VERSION = "1.5.29";
+const SWITCH_SLOT_LENGTH = 1395;
+const PC_SLOT_LENGTH = 1397;
 
 let PC_SAVES_DIR;
-if (process.platform === 'win32') {
+if (process.env.CULT_PC_SAVE_DIR) {
+    PC_SAVES_DIR = process.env.CULT_PC_SAVE_DIR;
+} else if (process.platform === 'win32') {
     PC_SAVES_DIR = path.join(process.env.USERPROFILE, 'AppData', 'LocalLow', 'Massive Monster', 'Cult Of The Lamb', 'saves');
 } else {
     const homeDir = process.env.HOME || `/home/${process.env.USER}`;
@@ -55,7 +62,7 @@ async function decodeCompressedMP(buffer) {
     
     // Decode outer MessagePack (array of blocks)
     const outer = msgpack.decode(buffer);
-    if (outer[0] && outer[0].type === 98) {
+    if (Array.isArray(outer) && outer[0] && outer[0].type === 98) {
         const compressedHeader = outer[0];
         const headerGenerator = msgpack.decodeMulti(compressedHeader.data);
         const header = Array.from(headerGenerator);
@@ -111,6 +118,29 @@ async function encodeCompressedMP(flatArray) {
     return msgpack.encode(outerArray);
 }
 
+// Decode Switch-side gzip'd JSON (files start with "ZB" followed by gzip data)
+function decodeSwitchCompressedJson(buffer) {
+    let gz = buffer;
+    if (gz.slice(0, 2).toString() === "ZB") {
+        gz = gz.slice(2);
+    }
+    const jsonBuffer = zlib.gunzipSync(gz);
+    const text = jsonBuffer.toString('utf8').replace(/^\uFEFF/, '');
+    return JSON.parse(text);
+}
+
+// Encode JSON in Switch format: "ZB" + gzip(UTF-8 BOM + JSON)
+function encodeSwitchCompressedJson(obj) {
+    const bom = Buffer.from([0xEF, 0xBB, 0xBF]);
+    const json = Buffer.from(JSON.stringify(obj), 'utf8');
+    const gz = zlib.gzipSync(Buffer.concat([bom, json]));
+    return Buffer.concat([Buffer.from('ZB'), gz]);
+}
+
+function stripBom(text) {
+    return text.replace(/^\uFEFF/, '');
+}
+
 // Switch -> PC Sync Logic
 async function runSwitchToPc() {
     console.log("=== RUNNING SWITCH -> PC CONVERSION ===");
@@ -139,15 +169,26 @@ async function runSwitchToPc() {
             
             let finalBytes;
             if (fileObj.isSlot) {
-                // Patch TwitchSettings to PC array and append the 1396th element
+                // Patch TwitchSettings to PC array
                 flatArray[325] = [null, true, 20, true, true, true];
                 flatArray[322] = [];
                 flatArray[324] = false;
                 flatArray[328] = [];
                 flatArray[329] = [];
                 
-                if (flatArray.length === 1395) {
-                    flatArray.push([]);
+                // PC 1.5.26 (save format 1.5.27) appends two extra elements:
+                // nested array (DLC/unlocked items, empty is filled by the game) and 0.
+                while (flatArray.length < PC_SLOT_LENGTH) {
+                    if (flatArray.length === PC_SLOT_LENGTH - 2) {
+                        flatArray.push([]);
+                    } else if (flatArray.length === PC_SLOT_LENGTH - 1) {
+                        flatArray.push(0);
+                    } else {
+                        flatArray.push([]);
+                    }
+                }
+                if (flatArray.length > PC_SLOT_LENGTH) {
+                    flatArray.length = PC_SLOT_LENGTH;
                 }
                 console.log(`  Patched slot array size: ${flatArray.length}`);
                 
@@ -155,7 +196,7 @@ async function runSwitchToPc() {
                 finalBytes = await encodeCompressedMP(flatArray);
             } else {
                 // Patch metadata version
-                flatMeta = flatArray;
+                const flatMeta = flatArray;
                 flatMeta[29] = PC_VERSION;
                 console.log(`  Updated metadata version to ${PC_VERSION}`);
                 // metadata MUST be uncompressed flat MessagePack on PC
@@ -168,6 +209,24 @@ async function runSwitchToPc() {
             
         } catch (e) {
             console.error(`  Error processing ${fileObj.switchFile}:`, e);
+        }
+    }
+
+    // Convert Switch persistence (ZB + gzip JSON) to PC persistence.json (plain JSON, encrypted later)
+    const persistencePath = path.join(TEMP_DIR, "persistence");
+    if (fs.existsSync(persistencePath)) {
+        console.log("Processing persistence...");
+        try {
+            const data = decodeSwitchCompressedJson(fs.readFileSync(persistencePath));
+            // PC-only fields (absent on Switch) with their defaults
+            if (!("PhotoModePictureIndex" in data)) data.PhotoModePictureIndex = 0;
+            if (!("RevealedBonusComic" in data)) data.RevealedBonusComic = false;
+            if (!("OpenedBonusComic" in data)) data.OpenedBonusComic = false;
+            const outPath = path.join(CULT_SYNC_DIR, "persistence.json_patched.bin");
+            fs.writeFileSync(outPath, Buffer.from(JSON.stringify(data), 'utf8'));
+            console.log(`  Saved patched persistence to ${outPath}`);
+        } catch (e) {
+            console.error("  Error processing persistence:", e);
         }
     }
 }
@@ -187,9 +246,7 @@ async function runPcToSwitch() {
         }
         baseZipPath = explicitBase;
     } else {
-        const zips = files.filter(f =>
-            f.toLowerCase().endsWith(".zip") && !f.startsWith("sync_PC - ")
-        );
+        const zips = files.filter(f => f.toLowerCase().endsWith(".zip"));
         const candidates = zips
             .map(f => path.join(CULT_SYNC_DIR, f))
             .filter(zipPath => {
@@ -211,8 +268,11 @@ async function runPcToSwitch() {
     console.log(`Using original Switch backup zip as base: ${latestSwitchZip}`);
     
     // Create copy of the base zip with the new sync name
-    const timestamp = new Date().toISOString().replace(/T/, ' ').replace(/\..+/, '').replace(/:/g, '-').replace(' ', '_');
-    const zipFileName = `sync_PC - ${timestamp}.zip`;
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+    const profileName = (process.env.CULT_PROFILE_NAME || "sanchos").trim().replace(/[\\/:*?"<>|]/g, "_") || "sanchos";
+    const zipFileName = `${profileName} - ${timestamp}.zip`;
     const targetZipPath = path.join(CULT_SYNC_DIR, zipFileName);
     
     fs.copyFileSync(baseZipPath, targetZipPath);
@@ -227,6 +287,35 @@ async function runPcToSwitch() {
         ? baseSlotEntry.entryName.replace(/slot_\d+MP$/, '')
         : '';
     if (zipPrefix) console.log(`Using entry prefix inside ZIP: ${zipPrefix}`);
+
+    // Detect the Switch version/format from the base backup's metadata.
+    // Switch <= 1.5.27 uses 1395-element slots and compressed metadata.
+    // Switch >= 1.5.28 uses 1397-element slots (same tail as PC) and plain metadata.
+    let targetSwitchVersion = SWITCH_VERSION;
+    let targetSwitchSlotLength = SWITCH_SLOT_LENGTH;
+    let targetMetaCompressed = true;
+    const baseMetaEntry = zip.getEntries().find(e => /(^|\/)meta_\d+MP$/.test(e.entryName));
+    if (baseMetaEntry) {
+        try {
+            const rawMeta = baseMetaEntry.getData();
+            let metaBuffer = rawMeta;
+            if (metaBuffer.slice(0, 2).toString() === "MP") metaBuffer = metaBuffer.slice(2);
+            const outerMeta = msgpack.decode(metaBuffer);
+            targetMetaCompressed = Array.isArray(outerMeta) && outerMeta[0] && outerMeta[0].type === 98;
+            const metaValue = targetMetaCompressed ? await decodeCompressedMP(rawMeta) : outerMeta;
+            if (metaValue && typeof metaValue[29] === 'string') {
+                targetSwitchVersion = metaValue[29];
+            }
+            const verParts = targetSwitchVersion.split('.').map(Number);
+            const isNewSwitchFormat = (verParts[0] > 1) ||
+                (verParts[0] === 1 && verParts[1] > 5) ||
+                (verParts[0] === 1 && verParts[1] === 5 && verParts[2] >= 28);
+            targetSwitchSlotLength = isNewSwitchFormat ? PC_SLOT_LENGTH : SWITCH_SLOT_LENGTH;
+        } catch (e) {
+            console.log(`[Warning] Could not inspect base meta (${e.message}); using defaults.`);
+        }
+    }
+    console.log(`Target Switch version: ${targetSwitchVersion}, slot length: ${targetSwitchSlotLength}, compressed meta: ${targetMetaCompressed}`);
     
     const pcFiles = fs.existsSync(PC_SAVES_DIR) ? fs.readdirSync(PC_SAVES_DIR) : [];
     const slots = [];
@@ -266,9 +355,19 @@ async function runPcToSwitch() {
                 flatArray[328] = [];
                 flatArray[329] = [];
                 
-                // Pop the extra 1396th element to match Switch size of 1395
-                if (flatArray.length === 1396) {
+                // Match the target Switch slot length:
+                // <= 1.5.27 -> 1395, >= 1.5.28 -> 1397 (PC tail preserved).
+                while (flatArray.length > targetSwitchSlotLength) {
                     flatArray.pop();
+                }
+                while (flatArray.length < targetSwitchSlotLength) {
+                    if (targetSwitchSlotLength === PC_SLOT_LENGTH && flatArray.length === PC_SLOT_LENGTH - 2) {
+                        flatArray.push([]);
+                    } else if (targetSwitchSlotLength === PC_SLOT_LENGTH && flatArray.length === PC_SLOT_LENGTH - 1) {
+                        flatArray.push(0);
+                    } else {
+                        flatArray.push([]);
+                    }
                 }
                 console.log(`  Patched slot array size: ${flatArray.length}`);
                 
@@ -279,15 +378,21 @@ async function runPcToSwitch() {
                 finalBytes = Buffer.concat([Buffer.from('MP'), compressedBytes]);
             } else {
                 // Patch metadata version
-                flatMeta = flatArray;
-                flatMeta[29] = SWITCH_VERSION;
-                console.log(`  Updated metadata version to ${SWITCH_VERSION}`);
+                const flatMeta = flatArray;
+                flatMeta[29] = targetSwitchVersion;
+                console.log(`  Updated metadata version to ${targetSwitchVersion}`);
                 
-                // Switch expects compressed metadata
-                const compressedMetaBytes = await encodeCompressedMP(flatMeta);
+                let metaBytes;
+                if (targetMetaCompressed) {
+                    // Older Switch saves use LZ4-compressed metadata
+                    metaBytes = await encodeCompressedMP(flatMeta);
+                } else {
+                    // Switch 1.5.28+ stores metadata as plain MessagePack
+                    metaBytes = msgpack.encode(flatMeta);
+                }
                 
                 // Prepend platform-specific Switch header "MP"
-                finalBytes = Buffer.concat([Buffer.from('MP'), compressedMetaBytes]);
+                finalBytes = Buffer.concat([Buffer.from('MP'), metaBytes]);
             }
             
             // Overwrite file inside the copy ZIP
@@ -304,18 +409,24 @@ async function runPcToSwitch() {
         }
     }
     
-    // Process PC persistence
-    const pcPersistencePath = path.join(PC_SAVES_DIR, "persistence");
+    // Process PC persistence.json -> Switch persistence (ZB + gzip JSON)
+    const pcPersistencePath = path.join(PC_SAVES_DIR, "persistence.json");
     if (fs.existsSync(pcPersistencePath)) {
         console.log("Processing persistence...");
         try {
             const decryptedPersistence = decryptSave(pcPersistencePath);
+            const data = JSON.parse(stripBom(decryptedPersistence.toString('utf8')));
+            // These fields exist only in the PC persistence schema
+            delete data.PhotoModePictureIndex;
+            delete data.RevealedBonusComic;
+            delete data.OpenedBonusComic;
+            const switchPersistence = encodeSwitchCompressedJson(data);
             const persistenceEntryName = zipPrefix + "persistence";
             try {
                 zip.deleteFile(persistenceEntryName);
             } catch (err) {}
-            zip.addFile(persistenceEntryName, decryptedPersistence);
-            console.log(`  Updated Switch-compatible persistence in ZIP (${decryptedPersistence.length} bytes)`);
+            zip.addFile(persistenceEntryName, switchPersistence);
+            console.log(`  Updated Switch-compatible persistence in ZIP (${switchPersistence.length} bytes)`);
             filesProcessedCount++;
         } catch (e) {
             console.error("  Error processing persistence:", e);
