@@ -369,6 +369,7 @@ class SaveSyncApp:
         result = subprocess.run(
             [npm, "install", "--omit=dev"],
             cwd=CULT_SYNC_DIR,
+            env=self.node_env(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -379,6 +380,30 @@ class SaveSyncApp:
 
     def node_env(self):
         env = os.environ.copy()
+        # PyInstaller --onefile prepends its temporary _MEI folder to LD_LIBRARY_PATH.
+        # Do not pass those bundled libraries (e.g. an old libffi) to external Node.js,
+        # otherwise node can fail with missing symbol versions like LIBFFI_CALL_PLAN_8.4.
+        if getattr(sys, "frozen", False) and platform.system() == "Linux":
+            if "LD_LIBRARY_PATH_ORIG" in env:
+                orig = env.pop("LD_LIBRARY_PATH_ORIG")
+                if orig:
+                    env["LD_LIBRARY_PATH"] = orig
+                else:
+                    env.pop("LD_LIBRARY_PATH", None)
+            else:
+                mei_dir = os.path.abspath(getattr(sys, "_MEIPASS", "") or "")
+                parts = []
+                for part in env.get("LD_LIBRARY_PATH", "").split(os.pathsep):
+                    if not part:
+                        continue
+                    part_abs = os.path.abspath(part)
+                    if mei_dir and (part_abs == mei_dir or part_abs.startswith(mei_dir + os.sep)):
+                        continue
+                    parts.append(part)
+                if parts:
+                    env["LD_LIBRARY_PATH"] = os.pathsep.join(parts)
+                else:
+                    env.pop("LD_LIBRARY_PATH", None)
         env["CULT_PC_SAVE_DIR"] = PC_SAVE_DIR
         env["CULT_PROFILE_NAME"] = (self.config.get("profile_name") or "sanchos").strip() or "sanchos"
         return env
